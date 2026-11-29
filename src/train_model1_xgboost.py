@@ -208,6 +208,10 @@ def train_progression_classifier(train_df, val_df, test_df):
 
     probs_test = model_cls.predict_proba(X_test)[:, 1]
 
+    model_path = os.path.join(MODELS_DIR, "model1_xgboost_classifier.json")
+    model_cls.save_model(model_path)       # used by the doctor-facing prediction API
+    print(f"  Saved trained model to {model_path} (Best Iteration: {model_cls.best_iteration})")
+
     metrics = evaluate_model_run(
         model_name="Model 1: Tabular XGBoost Classifier",
         target_horizon="+12m Worsening (MCID >= 3.5)",

@@ -17,6 +17,8 @@ Parkinson's disease is the second most prevalent neurodegenerative disorder worl
   *Can disease progression (MDS-UPDRS Part III `NP3TOT`) at $+12$ and $+24$ months be predicted more accurately from longitudinal visit trajectories than from a single static clinic visit snapshot?*
 * **Research Question 2 (RQ2 - Multimodal Fusion Architecture):**  
   *Which fusion strategy (Early, Late, or Cross-Modal Attention) of clinical, cognitive, biospecimen, and neuroimaging modalities yields the highest accuracy and temporal stability?*
+* **Research Question 3 (RQ3 - Smartphone Sensing, mPower):**  
+  *Can at-home smartphone recordings (voice, finger tapping, walking) estimate Parkinson's severity as well as in-clinic PPMI measurements?*
 
 ---
 
@@ -59,8 +61,12 @@ All models are evaluated on the **held-out test set** using the unified harness 
 | **Model 2: Longitudinal BiLSTM (Sequences)** | Multi-visit Trajectories | $+12$ Months | **4.792** | **7.125** | **0.870** | **0.7567 (75.7%)** | — |
 | **Model 2: Longitudinal BiLSTM (Sequences)** | Multi-visit Trajectories | $+24$ Months | **4.840** | **7.126** | **0.874** | **0.7636 (76.4%)** | — |
 | **Model 2: BiLSTM Classifier** | Multi-visit Trajectories | $+12$m ($\ge 3.5$ pts) | — | — | — | — | **0.6863** (PR: 0.469) |
-| *Model 3: Monomodal Neuroimaging* | DaTSCAN + MRI alone | $+12$ Months | *Upcoming* | — | — | — | — |
-| *Model 4: Cross-Modal Attention Fusion* | Full Multimodal Streams | $+12$ & $+24$m | *Phase 4* | — | — | — | — |
+| **Intermediate Fusion** | Multi-visit, all modalities | $+12$ / $+24$ Months | 4.740 / **4.750** | 7.164 / **7.028** | — | — | 0.6955 |
+| **Early Fusion** | Multi-visit, all modalities | $+12$ / $+24$ Months | 4.782 / 4.935 | 7.195 / 7.191 | — | — | 0.6920 |
+| **Late Gated Fusion** | Multi-visit, all modalities | $+12$ / $+24$ Months | 5.024 / 5.102 | 7.560 / 7.593 | — | — | 0.6687 |
+| **Cross-Attention Transformer** | Multi-visit, all modalities | $+12$ / $+24$ Months | 5.374 / 5.542 | 8.069 / 8.094 | — | — | 0.6874 |
+
+*Fusion rows come from `src/evaluate_model_routing.py` (full visit history, same 583 held-out patients; the +24 m target exists for 462 of them). Intermediate Fusion is the best model at +24 months; XGBoost stays best at +12 months and for rapid-worsening classification.*
 
 *Key RQ1 Insight: At +12 months, static snapshot and sequence models perform comparably (MAE ~4.7-4.8). However, at the extended +24-month horizon, the longitudinal BiLSTM sequence model outperforms the static snapshot across all metrics (MAE 4.840 vs 4.971, R² 76.4% vs 75.1%), confirming that historical trajectory velocity is crucial for long-range forecasting.*
 
@@ -79,6 +85,68 @@ TreeExplainer SHAP analysis on the held-out test cohort reveals the biological m
 * **Hours Post-Medication:** Direct biological control; longer drug clearance unmasks higher true motor scores.
 * **DaTSCAN Striatum SBR:** Lower dopamine transporter binding density pushes predicted disability higher.
 * **MoCA Cognitive Score:** Lower cognitive scores predict accelerated motor worsening (cognitive-motor coupling).
+
+---
+
+## 📱 mPower Smartphone Study (RQ3)
+
+[mPower](https://www.synapse.org/mpower) (Sage Bionetworks) is an iPhone study in which participants recorded voice, finger-tapping and walking tasks at home. We extracted features from **46,176 recordings** (tapping 23,066 · voice 11,585 · walking 11,525) and predicted each person's **self-reported MDS-UPDRS Part II** score, then ran the same target, models and 5-fold cross-validation on PPMI for a like-for-like comparison.
+
+| Dataset | Best feature set | Model | People | MAE (pts) | MAE (% of scale) | $R^2$ |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: |
+| mPower | Tapping + demographics | Ridge | 314 | 3.93 | 9.8% | 0.172 |
+| mPower | Early fusion (all phone modalities + demographics) | Random Forest | 314 | 4.00 | 10.0% | 0.153 |
+| mPower | Voice + demographics | Ridge | 190 | 4.04 | 10.1% | 0.057 |
+| mPower | Demographics only (same 314 people) | Ridge | 314 | 4.15 | 10.4% | 0.087 |
+| PPMI | All clinical, subsampled to 314 people | XGBoost | 314 | 4.24 | 8.2% | **0.530** |
+| PPMI | All clinical (motor + non-motor + biomarkers) | XGBoost | 1,820 | 4.14 | 8.0% | **0.572** |
+
+**Finding:** phone recordings add only a little over age and sex alone (tapping raises $R^2$ from 0.09 to 0.17; walking at rest adds nothing). Clinic measurements explain about three times more of the variance in severity, even with the same number of people. Phone sensing looks useful for frequent at-home monitoring, not as a replacement for a clinical exam.
+
+**Big-data pipeline:** `src/mpower_spark_features.py` runs the same feature code on Apache Spark (local mode). Scaling results are in `report/spark_scaling_*.csv`: 4 cores give a 2.7× speed-up on walking and 1.6× on voice, where the audio work is CPU-bound.
+
+> **Data access:** mPower data cannot be redistributed. Request access on Synapse (syn4993293) and download it with `synapseclient`. The scripts expect it in `D:\mpower`; edit `ROOT` / `FEAT_DIR` at the top of each `src/mpower_*.py` file to point elsewhere.
+
+```bash
+python src/mpower_extract_features.py voice      # also: tapping, walking  (--workers 8, resumable)
+python src/mpower_spark_features.py voice        # optional Spark version + scaling benchmark
+python src/mpower_train_severity.py              # severity models -> report/mpower_severity_*
+python src/ppmi_vs_mpower_severity.py            # PPMI vs mPower comparison -> report/ppmi_vs_mpower_severity.*
+```
+
+---
+
+## 🧭 Best-Model Routing
+
+Rather than one model for everything, each prediction uses whichever model scored best on the held-out set **for that question and that amount of input data**:
+
+| Prediction | From a single visit | With visit history |
+| :--- | :--- | :--- |
+| UPDRS III at +12 m | XGBoost (MAE 4.71) | XGBoost (MAE 4.71) |
+| UPDRS III at +24 m | XGBoost (MAE 4.97) | **Intermediate Fusion (MAE 4.75)** |
+| Rapid worsening (≥ 3.5 pts / 12 m) | XGBoost classifier (AUC 0.71) | XGBoost classifier (AUC 0.71) |
+
+`python src/evaluate_model_routing.py` re-scores every saved model in both situations and writes `report/model_routing.csv`, which the API reads at start-up. If you retrain any model, re-run it and the routing updates itself.
+
+---
+
+## 🧠 NeuroTrace Web App (`api/` + `neurotrace/`)
+
+A FastAPI back end plus a React (Vite, Tailwind, three.js) front end:
+
+* **Single patient:** enter one visit (only MDS-UPDRS III is required) to get +12 m / +24 m forecasts with 95% ranges, risk of rapid worsening, TreeSHAP drivers, and what happened to the 10 most similar PPMI patients.
+* **Multiple patients:** upload a CSV. Rows that share a `patient_id` are treated as a visit history and routed to the sequence model; results can be downloaded as CSV.
+* **Doctor portal:** browse the 583 held-out patients and compare each routed forecast with what was actually measured later.
+* **Dashboard, benchmarks, smartphone and research pages.**
+
+```bash
+pip install fastapi uvicorn
+uvicorn api.server:app --port 8000          # API on http://localhost:8000
+cd neurotrace && npm install && npm run dev # UI on http://localhost:5173 (proxies /api)
+# production: npm run build in neurotrace/, then the API also serves neurotrace/dist at /
+```
+
+*Research prototype, not a medical device.*
 
 ---
 
@@ -113,7 +181,15 @@ parkinson/
 │   ├── evaluate.py                       (Standardized Evaluation Harness)
 │   ├── generate_phase2_report_pdf.py     (PDF report compiler)
 │   ├── train_model1_xgboost.py           (Model 1 Static Tabular Baseline)
-│   └── visualize_data_engineering.py     (Validation figures generator)
+│   ├── visualize_data_engineering.py     (Validation figures generator)
+│   ├── train_fusion_models.py            (Early / intermediate / late / cross-attention fusion)
+│   ├── evaluate_model_routing.py         (Best model per prediction -> report/model_routing.csv)
+│   ├── mpower_extract_features.py        (mPower voice / tapping / walking features)
+│   ├── mpower_spark_features.py          (Same features on Apache Spark + scaling benchmark)
+│   ├── mpower_train_severity.py          (mPower severity models)
+│   └── ppmi_vs_mpower_severity.py        (PPMI vs mPower comparison)
+├── api/server.py             <-- FastAPI back end for the NeuroTrace app
+├── neurotrace/               <-- React front end (NeuroTrace)
 └── README.md
 ```
 

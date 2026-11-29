@@ -23,3 +23,7 @@ scratch/
 shot_*.png
 scratch_frame_*.jpg
 
+
+# Local machine files
+desktop.ini
+.vscode/

@@ -1,0 +1,37 @@
+model,label,input,target,n,mae,rmse,auc,best
+xgboost,Tabular XGBoost,history,12m,583,4.7109,6.8673,,True
+xgboost,Tabular XGBoost,history,24m,462,4.9713,7.3191,,False
+xgboost,Tabular XGBoost,history,rapid,583,,,0.7099,True
+xgboost,Tabular XGBoost,single_visit,12m,583,4.7109,6.8673,,True
+xgboost,Tabular XGBoost,single_visit,24m,462,4.9713,7.3191,,True
+xgboost,Tabular XGBoost,single_visit,rapid,583,,,0.7099,True
+intermediate_fusion,Intermediate Fusion,history,12m,583,4.7398,7.1642,,False
+intermediate_fusion,Intermediate Fusion,history,24m,462,4.7499,7.0277,,True
+intermediate_fusion,Intermediate Fusion,history,rapid,583,,,0.6955,False
+intermediate_fusion,Intermediate Fusion,single_visit,12m,583,5.1214,7.9628,,False
+intermediate_fusion,Intermediate Fusion,single_visit,24m,462,5.4079,8.3766,,False
+intermediate_fusion,Intermediate Fusion,single_visit,rapid,583,,,0.6515,False
+early_fusion,Early Fusion,history,12m,583,4.782,7.1952,,False
+early_fusion,Early Fusion,history,24m,462,4.9347,7.1907,,False
+early_fusion,Early Fusion,history,rapid,583,,,0.692,False
+early_fusion,Early Fusion,single_visit,12m,583,5.303,8.1602,,False
+early_fusion,Early Fusion,single_visit,24m,462,5.4517,8.3104,,False
+early_fusion,Early Fusion,single_visit,rapid,583,,,0.6765,False
+late_fusion,Late Gated Fusion,history,12m,583,5.0236,7.5599,,False
+late_fusion,Late Gated Fusion,history,24m,462,5.1018,7.5933,,False
+late_fusion,Late Gated Fusion,history,rapid,583,,,0.6687,False
+late_fusion,Late Gated Fusion,single_visit,12m,583,5.5875,8.5981,,False
+late_fusion,Late Gated Fusion,single_visit,24m,462,5.8188,8.9321,,False
+late_fusion,Late Gated Fusion,single_visit,rapid,583,,,0.6129,False
+cross_attention,Cross-Attention Transformer,history,12m,583,5.3744,8.0693,,False
+cross_attention,Cross-Attention Transformer,history,24m,462,5.5419,8.0943,,False
+cross_attention,Cross-Attention Transformer,history,rapid,583,,,0.6874,False
+cross_attention,Cross-Attention Transformer,single_visit,12m,583,6.299,9.6159,,False
+cross_attention,Cross-Attention Transformer,single_visit,24m,462,6.4814,9.8368,,False
+cross_attention,Cross-Attention Transformer,single_visit,rapid,583,,,0.635,False
+bilstm,Longitudinal BiLSTM,history,12m,583,5.2936,7.5013,,False
+bilstm,Longitudinal BiLSTM,history,24m,462,5.4477,7.6039,,False
+bilstm,Longitudinal BiLSTM,history,rapid,583,,,0.6896,False
+bilstm,Longitudinal BiLSTM,single_visit,12m,583,5.3258,8.0095,,False
+bilstm,Longitudinal BiLSTM,single_visit,24m,462,5.5543,8.3246,,False
+bilstm,Longitudinal BiLSTM,single_visit,rapid,583,,,0.6637,False

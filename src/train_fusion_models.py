@@ -12,6 +12,7 @@ Implements & Benchmarks Head-to-Head on Held-Out Test Patients (N=583):
 1. Strategy A: Early Fusion (Joint Feature Vector -> BiLSTM + Temporal Attention)
 2. Strategy B: Late Fusion (Modality-Specific Encoders + Adaptive Gating / Mixture of Experts)
 3. Strategy C: Cross-Attention Multimodal Transformer (Clinical queries attend to Neuroimaging tokens)
+4. Strategy D: Intermediate Fusion (per-modality encoders -> fused latent -> BiLSTM + Temporal Attention)
 
 Unified Evaluation:
 - All models evaluated strictly on the 583 held-out test patients using src.evaluate.evaluate_model_run.
@@ -20,6 +21,7 @@ Unified Evaluation:
 """
 
 import os
+import copy
 import json
 import numpy as np
 import pandas as pd
@@ -453,6 +455,77 @@ class CrossAttentionFusionModel(nn.Module):
 
 
 # =========================================================================
+# 4. STRATEGY D: INTERMEDIATE (JOINT REPRESENTATION) FUSION
+# =========================================================================
+
+# Column positions inside the 44-dim visit vector (CLINICAL_COLS + IMAGING_COLS + DEMO_COLS)
+MODALITY_GROUPS = {
+    "motor":     [0, 1, 2, 3, 4, 5, 6, 11, 12, 13, 14],   # Part III, H&Y, dyskinesia, LEDD, ON/OFF
+    "nonmotor":  [7, 8, 9, 10, 15, 16, 17, 18, 19, 20],   # Part I/II/IV, S&E, MoCA, SCOPA, GDS, ESS, RBD, UPSIT
+    "biofluid":  [21, 22, 23, 24, 25, 26, 27],            # CSF + SAA
+    "imaging":   list(range(30, 41)),                     # DaTSCAN + MRI
+    "context":   [28, 29, 41, 42, 43],                    # visit timing + demographics
+}
+
+
+class IntermediateFusionModel(nn.Module):
+    """Each modality gets its own encoder -> its own latent embedding per visit; the
+    embeddings are concatenated and mixed by a shared fusion layer, and the fused
+    visit representations go through one BiLSTM + temporal attention. All parts are
+    trained jointly end-to-end.
+
+    Early fusion        : raw features concatenated BEFORE any learning.
+    Intermediate fusion : modality-specific representations learned first, fused in the MIDDLE.
+    Late fusion         : separate models, predictions combined at the END.
+
+    Modality dropout (whole embedding zeroed with prob p during training) keeps the
+    model from relying on a single modality, which matters because biofluid and
+    imaging are missing for most visits.
+    """
+
+    def __init__(self, groups=MODALITY_GROUPS, emb_dim=32, hidden_dim=64, dropout=0.25, modality_dropout=0.15):
+        super().__init__()
+        self.groups = {k: torch.tensor(v) for k, v in groups.items()}
+        self.modality_dropout = modality_dropout
+        self.encoders = nn.ModuleDict({
+            k: nn.Sequential(nn.Linear(len(v), emb_dim), nn.LayerNorm(emb_dim), nn.ReLU(),
+                             nn.Dropout(dropout), nn.Linear(emb_dim, emb_dim), nn.ReLU())
+            for k, v in groups.items()
+        })
+        fused_in = emb_dim * len(groups)
+        self.fusion = nn.Sequential(nn.Linear(fused_in, hidden_dim), nn.LayerNorm(hidden_dim),
+                                    nn.ReLU(), nn.Dropout(dropout))
+        self.bilstm = nn.LSTM(hidden_dim, hidden_dim, num_layers=2, batch_first=True,
+                              bidirectional=True, dropout=dropout)
+        self.attention = TemporalAttention(hidden_dim * 2)
+
+        def head():
+            return nn.Sequential(nn.Linear(hidden_dim * 2, hidden_dim), nn.ReLU(),
+                                 nn.Dropout(dropout), nn.Linear(hidden_dim, 1))
+        self.head_12m, self.head_24m, self.head_cls = head(), head(), head()
+
+    def forward(self, x, mask, lengths, cur_scores):
+        embs = []
+        for k, idx in self.groups.items():
+            e = self.encoders[k](x[:, :, idx.to(x.device)])
+            if self.training and self.modality_dropout > 0:
+                keep = (torch.rand(e.shape[0], 1, 1, device=e.device) > self.modality_dropout).float()
+                e = e * keep
+            embs.append(e)
+        fused = self.fusion(torch.cat(embs, dim=-1))
+
+        packed = nn.utils.rnn.pack_padded_sequence(fused, lengths.cpu(), batch_first=True, enforce_sorted=False)
+        out, _ = self.bilstm(packed)
+        out, _ = nn.utils.rnn.pad_packed_sequence(out, batch_first=True)
+        context, attn = self.attention(out, mask)
+
+        delta12 = self.head_12m(context).squeeze(-1)
+        delta24 = self.head_24m(context).squeeze(-1)
+        logits_mcid = self.head_cls(context).squeeze(-1)
+        return cur_scores + delta12, cur_scores + delta24, logits_mcid, attn
+
+
+# =========================================================================
 # UNIFIED TRAINING & EVALUATION LOOP
 # =========================================================================
 
@@ -518,7 +591,9 @@ def train_and_eval_fusion_model(model, model_tag, loader_tr, loader_va, loader_t
 
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
-            best_weights = model.state_dict().copy()
+            # deep copy: state_dict().copy() only copies the dict, the tensors keep
+            # being updated in place, so "best" silently became "last epoch"
+            best_weights = copy.deepcopy(model.state_dict())
 
     # Load best weights
     model.load_state_dict(best_weights)
@@ -601,8 +676,8 @@ def generate_fusion_comparison_plot(results_dict):
     r2_24 = [results_dict[s]["m24"]["r2"] * 100 for s in strategies]
     auc_cls = [results_dict[s]["m_cls"]["roc_auc"] for s in strategies]
 
-    fig, axes = plt.subplots(1, 3, figsize=(16, 5), dpi=300)
-    fig.suptitle("RQ2 Multimodal Fusion Showdown: Early vs. Late vs. Cross-Attention Transformer\nEvaluated on Held-Out Test Patients (N=583)", 
+    fig, axes = plt.subplots(1, 3, figsize=(18, 5), dpi=300)
+    fig.suptitle("RQ2 Multimodal Fusion Showdown: " + " vs. ".join(strategies) + "\nEvaluated on Held-Out Test Patients (N=583)",
                  fontsize=14, fontweight="bold", y=1.02, color="#0f172a")
 
     x = np.arange(len(strategies))
@@ -616,7 +691,7 @@ def generate_fusion_comparison_plot(results_dict):
     ax1.set_ylabel("MAE (Points)", fontsize=10, fontweight="bold")
     ax1.set_xticks(x)
     ax1.set_xticklabels(strategies, fontsize=9)
-    ax1.set_ylim(4.0, 5.5)
+    ax1.set_ylim(min(mae_12 + mae_24) - 0.5, max(mae_12 + mae_24) + 0.4)
     ax1.legend(loc="upper right", frameon=True)
     for rect in list(r1) + list(r2):
         h = rect.get_height()
@@ -631,7 +706,7 @@ def generate_fusion_comparison_plot(results_dict):
     ax2.set_ylabel("R² (%)", fontsize=10, fontweight="bold")
     ax2.set_xticks(x)
     ax2.set_xticklabels(strategies, fontsize=9)
-    ax2.set_ylim(70, 82)
+    ax2.set_ylim(min(r2_12 + r2_24) - 5, max(r2_12 + r2_24) + 4)
     ax2.legend(loc="upper right", frameon=True)
     for rect in list(r3) + list(r4):
         h = rect.get_height()
@@ -640,11 +715,12 @@ def generate_fusion_comparison_plot(results_dict):
 
     # Panel 3: ROC-AUC
     ax3 = axes[2]
-    colors_auc = ["#2563eb", "#059669", "#7c3aed"]
+    colors_auc = ["#2563eb", "#059669", "#7c3aed", "#ea580c", "#db2777"][:len(strategies)]
     bars = ax3.bar(strategies, auc_cls, width=0.45, color=colors_auc, edgecolor="#0f172a")
     ax3.set_title("C. Rapid Worsening AUC (MCID >= 3.5)", fontsize=11, fontweight="bold")
     ax3.set_ylabel("ROC-AUC Score", fontsize=10, fontweight="bold")
-    ax3.set_ylim(0.55, 0.78)
+    ax3.set_ylim(min(auc_cls + [0.7099]) - 0.05, max(auc_cls + [0.7099]) + 0.05)
+    ax3.tick_params(axis="x", labelsize=8)
     ax3.axhline(0.7099, color="#ef4444", linestyle="--", linewidth=1.2, label="Model 1 Baseline (0.710)")
     ax3.legend(loc="upper right", frameon=True)
     for bar in bars:
@@ -719,6 +795,12 @@ def main():
     model_cross = CrossAttentionFusionModel(clin_dim=len(CLINICAL_COLS), img_dim=len(IMAGING_COLS), demo_dim=len(DEMO_COLS), hidden_dim=64, num_heads=4, dropout=0.25)
     results["Cross-Attention"] = train_and_eval_fusion_model(
         model_cross, "Cross-Attention Transformer", loader_tr, loader_va, loader_te, test_tabular, num_epochs=35
+    )
+
+    # 4. Strategy D: Intermediate (joint-representation) Fusion
+    model_inter = IntermediateFusionModel(emb_dim=32, hidden_dim=64, dropout=0.25, modality_dropout=0.15)
+    results["Intermediate Fusion"] = train_and_eval_fusion_model(
+        model_inter, "Intermediate Fusion", loader_tr, loader_va, loader_te, test_tabular, num_epochs=35
     )
 
     # Generate Comparison Figure
